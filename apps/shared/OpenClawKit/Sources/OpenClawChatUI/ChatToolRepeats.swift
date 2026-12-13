@@ -166,6 +166,7 @@ struct ChatTranscriptPresentation {
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
+            var appended = false
             let prepared: PreparedHistory
             var replyLines: [UUID: ChatReplyLine]?
             if let last, last.inputs.history == inputs.history {
@@ -173,6 +174,7 @@ struct ChatTranscriptPresentation {
                 prepared = last.prepared
                 replyLines = last.presentation.replyLines
             } else if let last, let suffix = inputs.history.plainAppend(after: last.inputs.history) {
+                appended = true
                 prepared = PreparedHistory(
                     rows: last.prepared.rows + suffix.compactMap(ChatTranscriptRow.init),
                     repeats: last.prepared.repeats,
@@ -180,7 +182,7 @@ struct ChatTranscriptPresentation {
             } else {
                 prepared = self.prepare(inputs.history)
             }
-            var presentation = self.projectTail(inputs, prepared: prepared)
+            var presentation = self.projectTail(inputs, prepared: prepared, appended: appended)
             presentation.replyLines = replyLines ?? ChatReplyAttribution.lines(in: prepared.rows)
             self.last = (inputs, prepared, presentation)
             return presentation
@@ -207,7 +209,11 @@ struct ChatTranscriptPresentation {
             return full
         }
 
-        private func projectTail(_ inputs: Inputs, prepared: PreparedHistory) -> ChatTranscriptPresentation {
+        private func projectTail(
+            _ inputs: Inputs,
+            prepared: PreparedHistory,
+            appended: Bool) -> ChatTranscriptPresentation
+        {
             // Bound the split at the most recent explicit user input. Consecutive user rows can
             // share a footer, and a steer or overlapping run can reclassify an earlier turn.
             guard let cut = prepared.rows.lastIndex(where: { $0.startsTurn }), cut > 0,
@@ -251,7 +257,15 @@ struct ChatTranscriptPresentation {
                     runWorking: false,
                     activeRunIDs: [],
                     narratedRunID: nil)
-                let projected = inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
+                let projected = if appended, let last, last.prepared.rows.count == cut, last.inputs.state == settled,
+                                   !prior.dropFirst(self.prefix?.source.count ?? 0).contains(where: {
+                                       $0.workMessage?.isNestedToolActivity == true
+                                   })
+                {
+                    last.presentation
+                } else {
+                    inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
+                }
                 prefix = SettledPrefix(source: prior, runs: runs, rows: projected.rows, metadata: projected.metadata)
                 self.prefix = prefix
             }
